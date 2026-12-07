@@ -706,6 +706,8 @@ class ViewEngine:
 
     @property
     def can_materialize(self) -> ViewCapability:
+        if self.is_connection_model:
+            return _AVAILABLE
         return self._capability(raw_trino=RAW_TRINO_MATERIALIZE_REASON, connection=CONNECTION_MATERIALIZE_REASON)
 
     @property
