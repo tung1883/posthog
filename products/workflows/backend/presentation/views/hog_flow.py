@@ -842,6 +842,23 @@ def _strip_client_compiled_proposal_code(content: dict[str, Any]) -> None:
     strip_compiled_keys(content.get("trigger_masking"))
 
 
+def _drop_objects_emptied_by_stripping(stripped: Any, sent: Any) -> None:
+    # A patch object left empty would read as "replace this whole field" and copy the stored value into the suggestion.
+    if isinstance(stripped, list) and isinstance(sent, list):
+        for index in reversed(range(min(len(stripped), len(sent)))):
+            _drop_objects_emptied_by_stripping(stripped[index], sent[index])
+            item = stripped[index]
+            if isinstance(item, dict) and set(item) == {"id"} and set(sent[index]) != {"id"}:
+                del stripped[index]
+        return
+    if not isinstance(stripped, dict) or not isinstance(sent, dict):
+        return
+    for key in list(stripped):
+        _drop_objects_emptied_by_stripping(stripped[key], sent.get(key))
+        if stripped[key] == {} and sent.get(key):
+            del stripped[key]
+
+
 def _compile_passing_inputs(
     input_schema: list[dict[str, Any]] | None, inputs: Any, errors: Any, context: dict[str, Any]
 ) -> Any:
@@ -7610,8 +7627,9 @@ class HogFlowViewSet(
 
         live_content = snapshot_flow_content(instance)
         # Proposal content is stored in plaintext like a revision snapshot, so secrets are stripped.
-        content = strip_proposal_secrets(dict(params["content"]), live_content)
+        content = strip_proposal_secrets(deepcopy(dict(params["content"])), live_content)
         _strip_client_compiled_proposal_code(content)
+        _drop_objects_emptied_by_stripping(content, params["content"])
 
         if "actions" in content or "edges" in content:
             merged = merge_proposal_content(live_content, content)
@@ -7642,7 +7660,10 @@ class HogFlowViewSet(
                         ]
                     }
                 )
-            content = as_the_serializer_stores_it(content, draft_serializer.validated_data)
+            # Validation recovered stored secrets into the steps, so the stored shape is stripped of them again.
+            content = strip_proposal_secrets(
+                as_the_serializer_stores_it(content, draft_serializer.validated_data), live_content
+            )
 
         step_id = params.get("step_id") or None
         if step_id:
@@ -8055,7 +8076,12 @@ class HogFlowViewSet(
             content = {**content, "edges": []}
         serializer = HogFlowTestConfigurationSerializer(data=deepcopy(content), context=context, partial=True)
         if serializer.is_valid():
-            return dict(serializer.validated_data)
+            checked = dict(serializer.validated_data)
+            # Read-only fields are left out of validated data, and the worker would run the live value instead.
+            for field in DRAFT_CONTENT_FIELDS:
+                if field in content and field not in checked:
+                    checked[field] = content[field]
+            return checked
         # The stored content was never refused before it reached a test, so it runs as stored, minus compiled code.
         fallback = deepcopy(content)
         _strip_client_compiled_proposal_code(fallback)

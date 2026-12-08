@@ -445,13 +445,14 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
 
     def test_a_draft_stored_with_client_compiled_code_is_tested_with_server_code_only(self):
         flow_id = self._active_flow()
-        HogFlow.objects.filter(pk=flow_id).update(draft=self._planted_content())
+        HogFlow.objects.filter(pk=flow_id).update(draft={**self._planted_content(), "abort_action": "function_node"})
 
         sent = self._sent_to_cdp(flow_id, {"use_draft": True})
 
         _assert_no_client_code(sent)
         url_input = sent["configuration"]["actions"][1]["config"]["inputs"]["url"]
         assert url_input["bytecode"][0] == "_H", url_input
+        assert sent["configuration"]["abort_action"] == "function_node"
 
     def test_a_restored_revision_with_client_compiled_code_is_tested_with_server_code_only(self):
         flow_id = self._active_flow()
