@@ -2929,7 +2929,11 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if strict and template_id == STEP_TYPE_TEMPLATE_IDS["function_push"]:
                     _validate_push_action(data["config"]["inputs"])
                 if template_id == _REPLAY_VISION_TEMPLATE_ID:
-                    self._validate_replay_vision_action(data["config"].get("inputs") or {}, strict=strict)
+                    if self.context.get("checking_stored_test_content"):
+                        # The test endpoint checks the tester's access itself, and only for a live run.
+                        _strip_replay_vision_code(data["config"].get("inputs"))
+                    else:
+                        self._validate_replay_vision_action(data["config"].get("inputs") or {}, strict=strict)
                 if template_id == _RUN_SCOUT_TEMPLATE_ID:
                     self._validate_run_scout_note(data.get("id"), data["config"].get("inputs"))
 
@@ -8043,14 +8047,20 @@ class HogFlowViewSet(
             "instance": hog_flow,
             "is_draft": True,
             "live_secrets_only": live_secrets_only,
+            "checking_stored_test_content": True,
         }
         context.pop("event_source", None)
         if content.get("edges") == {}:
             # The column's default for a workflow saved without edges, which the list field would refuse.
             content = {**content, "edges": []}
-        serializer = HogFlowTestConfigurationSerializer(data=content, context=context, partial=True)
-        serializer.is_valid(raise_exception=True)
-        return dict(serializer.validated_data)
+        serializer = HogFlowTestConfigurationSerializer(data=deepcopy(content), context=context, partial=True)
+        if serializer.is_valid():
+            return dict(serializer.validated_data)
+        # The stored content was never refused before it reached a test, so it runs as stored, minus compiled code.
+        fallback = deepcopy(content)
+        _strip_client_compiled_proposal_code(fallback)
+        _strip_client_compiled_code(fallback.get("trigger"))
+        return fallback
 
     @extend_schema(request=HogFlowInvocationSerializer, responses={200: _FallbackSerializer})
     @action(detail=True, methods=["POST"])
@@ -8072,6 +8082,7 @@ class HogFlowViewSet(
 
         payload = dict(serializer.validated_data)
         self._send_as_saved_template(payload, payload.pop("message_template_id", None))
+        tests_stored_live_row = False
         if payload.pop("use_draft", False):
             # The staged draft goes to the executor inline like an explicit configuration override, since
             # workers never read (or cache) the draft column.
@@ -8102,6 +8113,7 @@ class HogFlowViewSet(
             if isinstance(live.get("actions"), list):
                 live["actions"] = rehydrate_flow_secrets(live["actions"], hog_flow.encrypted_inputs or {})
             payload["configuration"] = self._checked_test_configuration(live, hog_flow, live_secrets_only=True)
+            tests_stored_live_row = True
 
         configuration = payload.get("configuration") or {}
         # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.
@@ -8122,9 +8134,14 @@ class HogFlowViewSet(
                 actor=self._activity_actor(),
                 workflow_id=hog_flow.id if hog_flow else None,
                 name=configuration.get("name") or (hog_flow.name if hog_flow else None),
-                actions=actions,
+                # The stored row's own inputs, since validation drops secret names the template no longer declares.
+                actions=hog_flow.actions if hog_flow and tests_stored_live_row else actions,
                 current_action_id=payload.get("current_action_id"),
-                encrypted_inputs=hog_flow.encrypted_inputs if hog_flow and "actions" not in configuration else None,
+                encrypted_inputs=(
+                    hog_flow.encrypted_inputs
+                    if hog_flow and (tests_stored_live_row or "actions" not in configuration)
+                    else None
+                ),
             )
 
         res = create_hog_flow_invocation_test(
