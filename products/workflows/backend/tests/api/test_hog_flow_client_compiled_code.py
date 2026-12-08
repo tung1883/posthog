@@ -26,6 +26,7 @@ from products.workflows.backend.models.hog_flow_optimization import HogFlowOptim
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import WORKFLOWS_CONDITION_FILTER_GROUPS_FLAG
 from products.workflows.backend.services.workflow_classification import TRIGGER_TYPES
+from products.workflows.backend.tests.api.test_hog_flow import _SECRET_TEMPLATE_ID, _secret_input_template
 
 MARKER = "client-compiled-marker"
 # A user value may hold a key that shares a compiled key's name; only the compiled keys around it are dropped.
@@ -486,6 +487,24 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         assert inputs["headers"]["value"] == USER_VALUE
         assert inputs["body"]["bytecode"]["uuid"][0] == "_H"
         _assert_no_client_code(inputs)
+
+    def test_a_draft_step_drops_client_compiled_code_from_a_recovered_secret(self):
+        sync_template_to_db(_secret_input_template())
+        step = _step("function", {"template_id": _SECRET_TEMPLATE_ID, "inputs": {"url": {"value": 123}}})
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", _flow(_event_trigger(), step))
+        assert response.status_code == 201, response.json()
+        flow_id = response.json()["id"]
+        flow = HogFlow.objects.get(pk=flow_id)
+        flow.encrypted_inputs = {"function_node": {"api_key": {"value": 123, **_compiled()}}}
+        flow.save(update_fields=["encrypted_inputs"])
+
+        step["config"]["inputs"]["api_key"] = {"secret": True}
+        response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", _flow(_event_trigger(), step))
+        assert response.status_code == 200, response.json()
+
+        stored = HogFlow.objects.get(pk=flow_id)
+        _assert_no_client_code([stored.actions, stored.encrypted_inputs])
+        assert stored.encrypted_inputs["function_node"]["api_key"] == {"value": 123}
 
     def test_every_trigger_and_step_type_has_client_compiled_code_coverage(self):
         assert set(TRIGGERS) == TRIGGER_TYPES

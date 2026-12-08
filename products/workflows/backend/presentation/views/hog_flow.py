@@ -2909,6 +2909,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                             {schema["key"] for schema in (input_schema or []) if schema.get("secret")},
                             (self.context.get("existing_encrypted_inputs") or {}).get(data.get("id")) or {},
                         )
+                        # A recovered stored secret can still carry compiled code a client sent before it was saved.
+                        strip_compiled_input_keys(inputs)
                         data["config"]["inputs"] = _compile_passing_inputs(
                             input_schema, inputs, function_config_serializer.errors, function_inputs_context
                         )
@@ -8031,11 +8033,21 @@ class HogFlowViewSet(
             )
         return template
 
-    def _checked_test_configuration(self, content: dict[str, Any], hog_flow: WorkflowEditState) -> dict[str, Any]:
+    def _checked_test_configuration(
+        self, content: dict[str, Any], hog_flow: WorkflowEditState, live_secrets_only: bool = False
+    ) -> dict[str, Any]:
         # A stored draft, approved proposal or restored revision can hold compiled code a client sent. Validating it
         # again like a draft save compiles it on the server before the worker sees it.
-        context = {**self.get_serializer_context(), "instance": hog_flow, "is_draft": True}
+        context = {
+            **self.get_serializer_context(),
+            "instance": hog_flow,
+            "is_draft": True,
+            "live_secrets_only": live_secrets_only,
+        }
         context.pop("event_source", None)
+        if content.get("edges") == {}:
+            # The column's default for a workflow saved without edges, which the list field would refuse.
+            content = {**content, "edges": []}
         serializer = HogFlowTestConfigurationSerializer(data=content, context=context, partial=True)
         serializer.is_valid(raise_exception=True)
         return dict(serializer.validated_data)
@@ -8089,7 +8101,7 @@ class HogFlowViewSet(
             live = {field: getattr(hog_flow, field) for field in DRAFT_CONTENT_FIELDS}
             if isinstance(live.get("actions"), list):
                 live["actions"] = rehydrate_flow_secrets(live["actions"], hog_flow.encrypted_inputs or {})
-            payload["configuration"] = self._checked_test_configuration(live, hog_flow)
+            payload["configuration"] = self._checked_test_configuration(live, hog_flow, live_secrets_only=True)
 
         configuration = payload.get("configuration") or {}
         # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.
