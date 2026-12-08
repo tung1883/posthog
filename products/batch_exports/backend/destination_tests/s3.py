@@ -3,6 +3,7 @@ import collections.abc
 from posthog.storage.customer_s3 import (
     AWSCredentials,
     InvalidCredentialsError,
+    InvalidS3EndpointError,
     PolicyStatement,
     get_credentials_using_user_aws_role,
     s3_client,
