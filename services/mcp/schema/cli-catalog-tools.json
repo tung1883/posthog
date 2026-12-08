@@ -24574,6 +24574,10 @@
                     "key": "direct_query_enabled"
                 },
                 {
+                    "param": "view_materialization_enabled",
+                    "key": "view_materialization_enabled"
+                },
+                {
                     "param": "auto_sync_new_schemas",
                     "key": "auto_sync_new_schemas"
                 },
@@ -24633,6 +24637,10 @@
                     "key": "direct_query_enabled"
                 },
                 {
+                    "param": "view_materialization_enabled",
+                    "key": "view_materialization_enabled"
+                },
+                {
                     "param": "auto_sync_new_schemas",
                     "key": "auto_sync_new_schemas"
                 },
@@ -24682,6 +24690,10 @@
                 {
                     "param": "direct_query_enabled",
                     "key": "direct_query_enabled"
+                },
+                {
+                    "param": "view_materialization_enabled",
+                    "key": "view_materialization_enabled"
                 },
                 {
                     "param": "auto_sync_new_schemas",
