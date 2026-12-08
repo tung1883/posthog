@@ -806,7 +806,8 @@ def _strip_client_compiled_code(config: Any) -> None:
             entries.extend(config[key])
     _strip_conversion_compiled_code(config.get("goal"))
     # A function step passes its mappings to the worker as they are, and the worker runs their filters and inputs.
-    for mapping in config.get("mappings") if isinstance(config.get("mappings"), list) else []:
+    mappings = config.get("mappings")
+    for mapping in mappings if isinstance(mappings, list) else []:
         if isinstance(mapping, dict):
             strip_compiled_input_keys(mapping.get("inputs"))
             strip_compiled_filter_keys(mapping.get("filters"))
