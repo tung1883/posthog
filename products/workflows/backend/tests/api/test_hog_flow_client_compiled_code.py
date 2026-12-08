@@ -24,6 +24,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
 )
 from products.workflows.backend.models.hog_flow_optimization import HogFlowOptimization
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.presentation.views.hog_flow import WORKFLOWS_CONDITION_FILTER_GROUPS_FLAG
 from products.workflows.backend.services.workflow_classification import TRIGGER_TYPES
 
 MARKER = "client-compiled-marker"
@@ -201,6 +202,49 @@ FLOW_FIELDS: dict[str, Callable[[bool], dict[str, Any]]] = {
 
 # The older A/B goal shape: one filters object instead of a list, which the save moves into the goal's events.
 STEP_SHAPES: dict[str, Callable[[bool], dict[str, Any]]] = {
+    "conditional_branch_property_group": lambda valid: _flow(
+        _event_trigger(),
+        _step(
+            "conditional_branch",
+            {
+                "conditions": [
+                    {
+                        "filters": {
+                            "properties": {
+                                "type": "AND",
+                                "values": [
+                                    {
+                                        "type": "AND",
+                                        "values": [
+                                            {
+                                                "key": "plan",
+                                                "type": "person",
+                                                "operator": "exact",
+                                                "value": "paid",
+                                                **_compiled(),
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                            **_compiled(),
+                        }
+                    }
+                ]
+            },
+        ),
+    ),
+    "function_mappings": lambda valid: _flow(
+        _event_trigger(),
+        _step(
+            "function",
+            {
+                "template_id": "template-webhook",
+                "inputs": _inputs(valid),
+                "mappings": [{"inputs": _inputs(valid), "filters": _filters(True)}],
+            },
+        ),
+    ),
     "ab_test_goal_filters_object": lambda valid: _flow(
         _event_trigger(),
         _step(
@@ -233,7 +277,9 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         sync_template_to_db(MOCK_NODE_TEMPLATES[0])
         flags = patch(
             "posthoganalytics.feature_enabled",
-            side_effect=lambda key, *_args, **_kwargs: key in (SANDBOX_SENDER_ADOPTION_FLAG, AB_TESTS_FLAG),
+            side_effect=lambda key, *_args, **_kwargs: (
+                key in (SANDBOX_SENDER_ADOPTION_FLAG, AB_TESTS_FLAG, WORKFLOWS_CONDITION_FILTER_GROUPS_FLAG)
+            ),
         )
         flags.start()
         self.addCleanup(flags.stop)
@@ -377,6 +423,17 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", {**live, "status": "active"})
         assert response.status_code == 201, response.json()
         return response.json()["id"]
+
+    def test_a_stored_workflow_with_client_compiled_code_is_tested_with_server_code_only(self):
+        flow_id = self._active_flow()
+        planted = self._planted_content()
+        HogFlow.objects.filter(pk=flow_id).update(actions=planted["actions"], edges=planted["edges"])
+
+        sent = self._sent_to_cdp(flow_id, {})
+
+        _assert_no_client_code(sent)
+        url_input = sent["configuration"]["actions"][1]["config"]["inputs"]["url"]
+        assert url_input["bytecode"][0] == "_H", url_input
 
     def test_a_draft_stored_with_client_compiled_code_is_tested_with_server_code_only(self):
         flow_id = self._active_flow()

@@ -1650,6 +1650,9 @@ def strip_compiled_filter_keys(filters: Any) -> None:
             entries = item.get(key)
             if isinstance(entries, list):
                 pending.extend(entries)
+            # A property group, such as {"type": "AND", "values": [...]}, is an object rather than a list.
+            elif isinstance(entries, dict):
+                pending.append(entries)
         pending.append(item.get("filter_group"))
 
 

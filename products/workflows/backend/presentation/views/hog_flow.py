@@ -805,6 +805,11 @@ def _strip_client_compiled_code(config: Any) -> None:
         if isinstance(config.get(key), list):
             entries.extend(config[key])
     _strip_conversion_compiled_code(config.get("goal"))
+    # A function step passes its mappings to the worker as they are, and the worker runs their filters and inputs.
+    for mapping in config.get("mappings") if isinstance(config.get("mappings"), list) else []:
+        if isinstance(mapping, dict):
+            strip_compiled_input_keys(mapping.get("inputs"))
+            strip_compiled_filter_keys(mapping.get("filters"))
     for entry in entries:
         if isinstance(entry, dict):
             strip_compiled_filter_keys(entry.get("filters"))
@@ -8077,6 +8082,13 @@ class HogFlowViewSet(
             if isinstance(draft.get("actions"), list):
                 draft["actions"] = rehydrate_flow_secrets(draft["actions"], draft_secrets)
             payload["configuration"] = self._checked_test_configuration(draft, hog_flow)
+        elif hog_flow is not None and not payload.get("configuration"):
+            # The worker would run the stored row as it is, and a workflow saved as a draft before compiled code was
+            # stripped can still hold some. Checking it the same way compiles it on the server first.
+            live = {field: getattr(hog_flow, field) for field in DRAFT_CONTENT_FIELDS}
+            if isinstance(live.get("actions"), list):
+                live["actions"] = rehydrate_flow_secrets(live["actions"], hog_flow.encrypted_inputs or {})
+            payload["configuration"] = self._checked_test_configuration(live, hog_flow)
 
         configuration = payload.get("configuration") or {}
         # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.
