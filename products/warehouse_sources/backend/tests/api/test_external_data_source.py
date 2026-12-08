@@ -41,6 +41,7 @@ from products.data_modeling.backend.facade.models import DAG, DataWarehouseSaved
 from products.data_tools.backend.models.join import DataWarehouseJoin
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, DIRECT_TRINO_URL_PATTERN
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
+from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_TABLE_TYPE_OPTION
 from products.revenue_analytics.backend.joins import get_customer_revenue_view_name
 from products.warehouse_sources.backend.facade.contracts import (
     CONNECTION_FIELDS_STRIPPED_KEY,
@@ -5673,6 +5674,7 @@ class TestExternalDataSource(APIBaseTest):
                 supports_append=False,
                 columns=[("id", "integer", False)],
                 foreign_keys=[],
+                table_type="view",
             ),
             SourceSchema(
                 name="payments",
@@ -5680,6 +5682,7 @@ class TestExternalDataSource(APIBaseTest):
                 supports_append=False,
                 columns=[("id", "integer", False)],
                 foreign_keys=[],
+                table_type="materialized_view",
             ),
         ]
 
@@ -5717,6 +5720,8 @@ class TestExternalDataSource(APIBaseTest):
         self.assertFalse(payments_schema.should_sync)
         self.assertIsNotNone(accounts_schema.table)
         self.assertIsNone(payments_schema.table)
+        self.assertEqual(accounts_schema.table.options[DIRECT_POSTGRES_TABLE_TYPE_OPTION], "view")
+        self.assertEqual(payments_schema.schema_metadata[DIRECT_POSTGRES_TABLE_TYPE_OPTION], "materialized_view")
 
         self.assertEqual(
             DataWarehouseTable.objects.filter(
