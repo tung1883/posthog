@@ -1561,7 +1561,8 @@ def _existing_email_from_by_action(instance: WorkflowEditState, *, include_draft
         for stored_action in actions or []:
             if not isinstance(stored_action, dict) or not stored_action.get("id"):
                 continue
-            email_input = ((stored_action.get("config") or {}).get("inputs") or {}).get("email")
+            inputs = (stored_action.get("config") or {}).get("inputs")
+            email_input = inputs.get("email") if isinstance(inputs, dict) else None
             value = email_input.get("value") if isinstance(email_input, dict) else None
             from_value = value.get("from") if isinstance(value, dict) else None
             if isinstance(from_value, dict):

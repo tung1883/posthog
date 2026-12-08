@@ -425,13 +425,18 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         assert response.status_code == 201, response.json()
         return response.json()["id"]
 
-    @parameterized.expand([("valid", True), ("refused_by_validation", False)])
+    @parameterized.expand(
+        [("valid", True, False), ("refused_by_validation", False, False), ("inputs_as_a_list", True, True)]
+    )
     def test_a_stored_workflow_with_client_compiled_code_is_tested_with_server_code_only(
-        self, _name: str, has_trigger: bool
+        self, _name: str, has_trigger: bool, inputs_as_list: bool
     ):
         flow_id = self._active_flow()
         planted = self._planted_content()
         actions = planted["actions"] if has_trigger else planted["actions"][1:]
+        if inputs_as_list:
+            function_config = actions[-1]["config"]
+            function_config["inputs"] = list(function_config["inputs"].values())
         HogFlow.objects.filter(pk=flow_id).update(
             actions=actions, edges=planted["edges"], trigger=_event_trigger(client_code=True)
         )
@@ -439,7 +444,7 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         sent = self._sent_to_cdp(flow_id, {})
 
         _assert_no_client_code(sent)
-        if has_trigger:
+        if has_trigger and not inputs_as_list:
             url_input = sent["configuration"]["actions"][1]["config"]["inputs"]["url"]
             assert url_input["bytecode"][0] == "_H", url_input
 

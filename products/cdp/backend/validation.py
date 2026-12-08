@@ -1657,10 +1657,10 @@ def strip_compiled_filter_keys(filters: Any) -> None:
 
 
 def strip_compiled_input_keys(inputs: Any) -> None:
-    """Drop compiled output from every input of an inputs dict in place."""
-    if isinstance(inputs, dict):
-        for item in inputs.values():
-            strip_compiled_keys(item)
+    """Drop compiled output from every input in place. A stored list of inputs still runs, as numbered inputs."""
+    items = inputs.values() if isinstance(inputs, dict) else inputs if isinstance(inputs, list) else []
+    for item in items:
+        strip_compiled_keys(item)
 
 
 class HogFunctionFiltersSerializer(serializers.Serializer):
