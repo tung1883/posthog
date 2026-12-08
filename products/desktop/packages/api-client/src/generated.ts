@@ -12788,6 +12788,14 @@ export namespace Schemas {
         /**
          * Mixin for serializers to add user access control fields
          */
+        view_materialization_enabled?: boolean | undefined;
+        /**
+         * Whether this connection can let PostHog materialize views in its database.
+         */
+        supports_view_materialization: boolean;
+        /**
+         * Mixin for serializers to add user access control fields
+         */
         auto_sync_new_schemas?: boolean | undefined;
         /**
          * Mixin for serializers to add user access control fields
@@ -17203,6 +17211,8 @@ export namespace Schemas {
         description: string | null;
         access_method: ExternalDataSourceAccessMethodEnum & unknown;
         direct_query_enabled: boolean;
+        view_materialization_enabled: boolean;
+        supports_view_materialization: boolean;
         auto_sync_new_schemas: boolean;
         auto_sync_schema_patterns: Array<string> | null;
         engine: EngineEnum | NullEnum;
