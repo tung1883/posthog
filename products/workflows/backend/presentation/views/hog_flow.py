@@ -837,6 +837,7 @@ def _strip_client_compiled_proposal_code(content: dict[str, Any]) -> None:
     # anywhere else would be staged as sent.
     for step in content.get("actions") or []:
         if isinstance(step, dict):
+            strip_compiled_filter_keys(step.get("filters"))
             _strip_client_compiled_code(step.get("config"))
     _strip_conversion_compiled_code(content.get("conversion"))
     strip_compiled_keys(content.get("trigger_masking"))

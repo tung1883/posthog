@@ -246,6 +246,17 @@ STEP_SHAPES: dict[str, Callable[[bool], dict[str, Any]]] = {
             },
         ),
     ),
+    # Every save checks a step's own filters strictly, so both cases send valid ones.
+    "step_filters": lambda valid: _flow(
+        _event_trigger(),
+        {
+            **_step(
+                "function",
+                {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
+            ),
+            "filters": _filters(True),
+        },
+    ),
     "ab_test_goal_filters_object": lambda valid: _flow(
         _event_trigger(),
         _step(
@@ -362,7 +373,7 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
 
         _assert_no_client_code(self._sent_to_cdp(flow_id, {"use_draft": True}))
 
-    @parameterized.expand([("step_function",), *[(field,) for field in FLOW_FIELDS]])
+    @parameterized.expand([("step_function",), ("step_filters",), *[(field,) for field in FLOW_FIELDS]])
     def test_an_approved_proposal_stages_no_client_compiled_code(self, path: str):
         live = _flow(
             _event_trigger(),
@@ -381,6 +392,8 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         )
         if path in FLOW_FIELDS:
             content = {path: FLOW_FIELDS[path](False)[path]}
+        elif path == "step_filters":
+            content = {"actions": [{"id": "function_node", "filters": _filters(True)}]}
         else:
             content = {"actions": [{"id": "function_node", "config": {"inputs": _inputs(True)}}]}
 
@@ -403,13 +416,16 @@ class TestHogFlowClientCompiledCode(APIBaseTest):
         return {
             "actions": [
                 _step("trigger", _event_trigger(client_code=True)),
-                _step(
-                    "function",
-                    {
-                        "template_id": "template-webhook",
-                        "inputs": {"url": {"value": "https://example.com/{event.event}", **_compiled()}},
-                    },
-                ),
+                {
+                    **_step(
+                        "function",
+                        {
+                            "template_id": "template-webhook",
+                            "inputs": {"url": {"value": "https://example.com/{event.event}", **_compiled()}},
+                        },
+                    ),
+                    "filters": _filters(True),
+                },
             ],
             "edges": [{"from": "trigger_node", "to": "function_node", "type": "continue"}],
             "conversion": FLOW_FIELDS["conversion"](True)["conversion"],
