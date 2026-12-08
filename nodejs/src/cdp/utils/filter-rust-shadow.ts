@@ -16,6 +16,7 @@ import {
 } from '../hog-transformations/rust-vm'
 import { HogFunctionFilterGlobals } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { FilterDivergence, TRACE_TIMEOUT_MS, findDivergence, traceOnNode, untraced } from './filter-rust-divergence'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
 import type { FilterCaller } from './hog-function-filtering'
 
@@ -76,6 +77,12 @@ const shadowBudgetsExceeded = new Counter({
     labelNames: ['call_site', 'budget'],
 })
 
+const shadowDivergences = new Counter({
+    name: 'cdp_hog_filter_rust_shadow_divergence_total',
+    help: 'Filters whose results differ between the VMs, by the STL function or opcode where their traces part, or why no trace was taken. Counted with the mismatch log, once per function and outcome an hour.',
+    labelNames: ['call_site', 'at'],
+})
+
 const DURATION_BUCKETS_MS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100]
 
 const shadowBatchDuration = new Histogram({
@@ -107,7 +114,8 @@ const MAX_GLOBALS_DEPTH = 128
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
 
-type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>>
+type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>> &
+    Pick<HogvmNodeModule, 'traceFilter'>
 
 const handles = new LRUCache<string, number>({
     max: MAX_REGISTERED_FILTER_PROGRAMS,
@@ -122,6 +130,7 @@ const sampledGlobals = new WeakMap<HogFunctionFilterGlobals, boolean>()
 
 export class FilterRustShadow {
     private entries: FilterShadowEntry[] = []
+    private traced = false
     private readonly callSite: FilterCallSite
 
     private constructor(
@@ -157,6 +166,7 @@ export class FilterRustShadow {
     flush(): void {
         const entries = this.entries
         this.entries = []
+        this.traced = false
         if (!this.filterGlobals || entries.length === 0) {
             return
         }
@@ -193,7 +203,11 @@ export class FilterRustShadow {
             results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS })
         } catch (error) {
             const thrown: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
-            compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
+            compared.forEach((entry) =>
+                this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }, () =>
+                    untraced('trace_unavailable')
+                )
+            )
             return
         }
 
@@ -202,7 +216,9 @@ export class FilterRustShadow {
         compared.forEach((entry, index) => {
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, results[index].durationUs / 1000)
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
-            this.count(entry, results[index], compareFilterOutcomes(entry, results[index]))
+            this.count(entry, results[index], compareFilterOutcomes(entry, results[index]), () =>
+                this.diverge(bindings, entry, handleList[index], results[index], filterGlobals)
+            )
         })
     }
 
@@ -212,7 +228,12 @@ export class FilterRustShadow {
         }
     }
 
-    private count(entry: FilterShadowEntry, rust: RustFilterResult, comparison: FilterShadowComparison): void {
+    private count(
+        entry: FilterShadowEntry,
+        rust: RustFilterResult,
+        comparison: FilterShadowComparison,
+        diverge: () => FilterDivergence
+    ): void {
         const { outcome, errorClass, budget } = comparison
         shadowOutcomes.inc({ call_site: this.callSite, outcome, error_class: errorClass })
         if (budget) {
@@ -226,6 +247,8 @@ export class FilterRustShadow {
             return
         }
         loggedDisagreements.set(logKey, true)
+        const divergence = diverge()
+        shadowDivergences.inc({ call_site: this.callSite, at: divergence.at })
         // Both answers, never the globals: they carry the event and the person.
         logger.warn('🦀', 'Rust HogVM filter result differs from the Node VM', {
             callSite: this.callSite,
@@ -236,7 +259,37 @@ export class FilterRustShadow {
             node: 'match' in entry.node ? { match: entry.node.match } : undefined,
             rust: rust.error ? { error: loggableRustError(rust.error) } : { resultType: rust.resultType },
             bytecodeHash: programKey(entry.bytecode),
+            divergence,
         })
+    }
+
+    /** Traced only under the log limit and once per flush: a traced run costs far more than the sampled one. */
+    private diverge(
+        bindings: FilterBindings,
+        entry: FilterShadowEntry,
+        handle: number,
+        rust: RustFilterResult,
+        filterGlobals: HogFunctionFilterGlobals
+    ): FilterDivergence {
+        if (!bindings.traceFilter) {
+            return untraced('trace_unavailable')
+        }
+        if (rust.error?.startsWith('invalid program')) {
+            return untraced('program_load')
+        }
+        if (this.traced) {
+            return untraced('trace_skipped')
+        }
+        this.traced = true
+        try {
+            const rustTrace = bindings.traceFilter(handle, filterGlobals, { timeoutMs: TRACE_TIMEOUT_MS })
+            if (rustTrace.steps.length === 0) {
+                return untraced('program_load')
+            }
+            return findDivergence(traceOnNode(entry.bytecode, filterGlobals), rustTrace)
+        } catch {
+            return untraced('trace_failed')
+        }
     }
 }
 
@@ -283,11 +336,11 @@ export function loggableRustError(error: string): string {
 
 function filterBindings(): FilterBindings | null {
     const module_ = requireHogvmNodeModule()
-    const { registerProgram, releaseProgram, executeFilters } = module_ ?? {}
+    const { registerProgram, releaseProgram, executeFilters, traceFilter } = module_ ?? {}
     if (!registerProgram || !releaseProgram || !executeFilters) {
         return null
     }
-    return { registerProgram, releaseProgram, executeFilters }
+    return { registerProgram, releaseProgram, executeFilters, traceFilter }
 }
 
 function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {

@@ -487,6 +487,15 @@ describe('hog-function-filtering', () => {
             return outcomes
         }
 
+        const divergences = async (): Promise<Record<string, number>> => {
+            const metric = await register.getSingleMetric('cdp_hog_filter_rust_shadow_divergence_total')?.get()
+            const counts: Record<string, number> = {}
+            for (const { labels, value } of metric?.values ?? []) {
+                counts[String(labels.at)] = (counts[String(labels.at)] ?? 0) + value
+            }
+            return counts
+        }
+
         const outcomesSince = (before: Record<string, number>, after: Record<string, number>) =>
             Object.fromEntries(
                 Object.entries(after)
@@ -566,6 +575,12 @@ describe('hog-function-filtering', () => {
             }
             return failsOnNode(name, eventName) ? 'excluded/node_error' : 'agree/none'
         }
+        const expectedDivergence = (outcome: unknown): Record<string, number> =>
+            outcome === 'rust_unsupported/legacy'
+                ? { program_load: 1 }
+                : outcome === 'rust_error/data'
+                  ? { jsonParse: 1 }
+                  : {}
 
         let sampleRate: number
         beforeEach(() => {
@@ -579,11 +594,12 @@ describe('hog-function-filtering', () => {
         describe.each(Object.keys(events))('on a %s event', (eventName) => {
             it.each(corpus)('counts how the Rust VM compares on %s', async (name, { filters }) => {
                 const before = await shadowOutcomes()
+                const divergedBefore = await divergences()
 
                 const result = await filterFunctionInstrumented({
                     caller: 'build_hog_function_invocations',
                     fn: {
-                        id: 'test-function',
+                        id: `${name}-${eventName}`,
                         team_id: 1,
                         name: 'Test Function',
                         type: 'destination',
@@ -600,7 +616,9 @@ describe('hog-function-filtering', () => {
                 const outcomes = outcomesSince(before, await shadowOutcomes())
                 expect(Object.values(outcomes)).toEqual([1])
                 expect(result.error !== undefined).toBe(failsOnNode(name, eventName))
-                expect(Object.keys(outcomes)).toEqual([expectedOutcome(name, eventName)])
+                const outcome = expectedOutcome(name, eventName)
+                expect(Object.keys(outcomes)).toEqual([outcome])
+                expect(outcomesSince(divergedBefore, await divergences())).toEqual(expectedDivergence(outcome))
             })
         })
     })
